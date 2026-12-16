@@ -1,0 +1,52 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  body {
+    font-family: 'IBM Plex Sans Arabic', sans-serif;
+    overflow-x: hidden;
+  }
+}
+
+/* تأثيرات بطاقة شام كاش ثلاثية الأبعاد */
+.perspective-1000 {
+  perspective: 1100px;
+}
+.preserve-3d {
+  transform-style: preserve-3d;
+}
+.backface-hidden {
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+.rotate-y-180 {
+  transform: rotateY(180deg);
+}
+
+/* طبقة الزجاج الضبابي لعين الخصوصية */
+.privacy-glass {
+  filter: blur(8px);
+  user-select: none;
+  pointer-events: none;
+  transition: filter 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.privacy-clear {
+  filter: blur(0px);
+  transition: filter 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* شريط تمرير ناعم ومخفي تقريباً */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.35);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.6);
+}
