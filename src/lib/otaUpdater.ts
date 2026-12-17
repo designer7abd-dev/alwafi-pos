@@ -2,7 +2,7 @@ import { Capacitor } from '@capacitor/core';
 import { CapacitorUpdater } from '@capgo/capacitor-updater';
 
 // عند كل تحديث جديد مستقبلاً: غيّر هذا الرقم فقط (مثلاً 1.0.1 ثم 1.0.2)
-export const APP_VERSION = '1.0.1';
+export const APP_VERSION = '1.0.2';
 
 interface OtaManifest {
   version: string;

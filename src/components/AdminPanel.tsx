@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import {
   ArrowsClockwise,
   Check,
+  CheckCircle,
   Copy,
   Key,
   Prohibit,
@@ -43,6 +44,11 @@ interface CodeRow {
   created_at: string;
 }
 
+interface PaymentSettingsPayload {
+  sham_cash_id?: string;
+  sham_cash_qr?: string | null;
+}
+
 export function AdminPanel({ onLogout }: { onLogout: () => void }) {
   const [tab, setTab] = useState<'payments' | 'shops' | 'codes' | 'billing_settings'>('payments');
   const [shops, setShops] = useState<CloudShopRecord[]>([]);
@@ -56,6 +62,7 @@ export function AdminPanel({ onLogout }: { onLogout: () => void }) {
   const [adminShamId, setAdminShamId] = useState('');
   const [adminShamQr, setAdminShamQr] = useState<string | null>(null);
   const [savingSettings, setSavingSettings] = useState(false);
+  const [settingsMsg, setSettingsMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   // مولد الأكواد
   const [genPlan, setGenPlan] = useState<'basic' | 'vip'>('vip');
@@ -71,7 +78,7 @@ export function AdminPanel({ onLogout }: { onLogout: () => void }) {
 
   const notify = (m: string) => {
     setToast(m);
-    setTimeout(() => setToast(null), 3200);
+    setTimeout(() => setToast(null), 3500);
   };
 
   const fetchAll = async () => {
@@ -79,28 +86,30 @@ export function AdminPanel({ onLogout }: { onLogout: () => void }) {
     setErrorBanner(null);
     const [dashRes, settingsRes] = await Promise.all([
       supabase.rpc('admin_get_dashboard'),
-      supabase.from('app_payment_settings').select('sham_cash_id, sham_cash_qr').eq('id', 1).maybeSingle(),
+      supabase.rpc('get_payment_settings'),
     ]);
 
     if (dashRes.error) {
-      setErrorBanner(`خطأ في جلب البيانات من السيرفر: ${dashRes.error.message}`);
-      setLoading(false);
-      return;
+      setErrorBanner(`خطأ في جلب بيانات الإدارة: ${dashRes.error.message}`);
+    } else {
+      const payload = dashRes.data as {
+        shops: CloudShopRecord[];
+        payments: PaymentRequestRow[];
+        codes: CodeRow[];
+      };
+      setShops(payload?.shops || []);
+      setPayments(payload?.payments || []);
+      setCodes(payload?.codes || []);
     }
 
-    const payload = dashRes.data as {
-      shops: CloudShopRecord[];
-      payments: PaymentRequestRow[];
-      codes: CodeRow[];
-    };
-    setShops(payload?.shops || []);
-    setPayments(payload?.payments || []);
-    setCodes(payload?.codes || []);
-
-    if (settingsRes.data) {
-      setAdminShamId(settingsRes.data.sham_cash_id || '');
-      setAdminShamQr(settingsRes.data.sham_cash_qr || null);
+    if (settingsRes.error) {
+      setSettingsMsg({ ok: false, text: `تعذر جلب إعدادات شام كاش: ${settingsRes.error.message}` });
+    } else if (settingsRes.data) {
+      const s = settingsRes.data as PaymentSettingsPayload;
+      setAdminShamId(s.sham_cash_id || '');
+      setAdminShamQr(s.sham_cash_qr || null);
     }
+
     setLoading(false);
   };
 
@@ -114,21 +123,48 @@ export function AdminPanel({ onLogout }: { onLogout: () => void }) {
     try {
       const compressed = await compressImageToDataUrl(file, 360);
       setAdminShamQr(compressed);
-      notify('تم تجهيز صورة الباركود — اضغط "حفظ الإعدادات" لتعميمها على كل التجار');
+      setSettingsMsg({ ok: true, text: 'تم تجهيز صورة الباركود — اضغط "حفظ الإعدادات وتعميمها" لتثبيتها في السيرفر' });
     } catch {
-      notify('تعذر قراءة الصورة — اختر صورة أخرى');
+      setSettingsMsg({ ok: false, text: 'تعذر قراءة الصورة — اختر صورة أخرى' });
     }
   };
 
   const savePaymentSettings = async () => {
     setSavingSettings(true);
+    setSettingsMsg(null);
+
     const { data, error } = await supabase.rpc('admin_update_payment_settings', {
-      p_sham_cash_id: adminShamId,
+      p_sham_cash_id: adminShamId.trim(),
       p_sham_cash_qr: adminShamQr,
     });
+
+    if (error) {
+      setSavingSettings(false);
+      const errText = `فشل الحفظ في السيرفر: ${error.message}`;
+      setSettingsMsg({ ok: false, text: errText });
+      setErrorBanner(errText);
+      notify(errText);
+      return;
+    }
+
+    // إعادة القراءة فوراً من قاعدة البيانات للتأكد 100% من الثبات
+    const verify = await supabase.rpc('get_payment_settings');
     setSavingSettings(false);
-    if (error) return setErrorBanner(error.message);
-    notify((data as { msg: string }).msg);
+
+    if (verify.data) {
+      const v = verify.data as PaymentSettingsPayload;
+      setAdminShamId(v.sham_cash_id || '');
+      setAdminShamQr(v.sham_cash_qr || null);
+      try {
+        localStorage.setItem('alwafi_official_payment_v1', JSON.stringify(v));
+      } catch {
+        // تجاهل
+      }
+    }
+
+    const okMsg = (data as { msg?: string })?.msg || 'تم حفظ بيانات شام كاش بنجاح!';
+    setSettingsMsg({ ok: true, text: okMsg });
+    notify(okMsg);
   };
 
   const reviewPayment = async (id: string, approve: boolean) => {
@@ -312,25 +348,15 @@ export function AdminPanel({ onLogout }: { onLogout: () => void }) {
 
                   {p.status === 'pending' ? (
                     <div className="flex gap-2">
-                      <button
-                        onClick={() => reviewPayment(p.id, true)}
-                        className="px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold flex items-center gap-1 cursor-pointer"
-                      >
+                      <button onClick={() => reviewPayment(p.id, true)} className="px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold flex items-center gap-1 cursor-pointer">
                         <Check size={15} weight="bold" /> تأكيد وتفعيل
                       </button>
-                      <button
-                        onClick={() => reviewPayment(p.id, false)}
-                        className="px-3 py-2 rounded-xl bg-rose-500/15 text-rose-500 text-xs font-bold flex items-center gap-1 cursor-pointer"
-                      >
+                      <button onClick={() => reviewPayment(p.id, false)} className="px-3 py-2 rounded-xl bg-rose-500/15 text-rose-500 text-xs font-bold flex items-center gap-1 cursor-pointer">
                         <X size={15} weight="bold" /> رفض
                       </button>
                     </div>
                   ) : (
-                    <span
-                      className={`text-xs font-bold px-3 py-1 rounded-full ${
-                        p.status === 'approved' ? 'bg-emerald-500/15 text-emerald-600' : 'bg-rose-500/15 text-rose-500'
-                      }`}
-                    >
+                    <span className={`text-xs font-bold px-3 py-1 rounded-full ${p.status === 'approved' ? 'bg-emerald-500/15 text-emerald-600' : 'bg-rose-500/15 text-rose-500'}`}>
                       {p.status === 'approved' ? 'مقبول ومفعّل' : 'مرفوض'}
                     </span>
                   )}
@@ -351,10 +377,7 @@ export function AdminPanel({ onLogout }: { onLogout: () => void }) {
               shops.map((s) => {
                 const daysLeft = Math.max(0, Math.ceil((new Date(s.expires_at).getTime() - Date.now()) / 86400000));
                 return (
-                  <div
-                    key={s.id}
-                    className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-5 space-y-3"
-                  >
+                  <div key={s.id} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-5 space-y-3">
                     <div className="flex items-start justify-between">
                       <div className="flex items-center gap-2.5">
                         <Storefront size={24} weight="duotone" className="text-emerald-600" />
@@ -365,15 +388,7 @@ export function AdminPanel({ onLogout }: { onLogout: () => void }) {
                           <p className="text-[11px] text-slate-400">{s.owner_name}</p>
                         </div>
                       </div>
-                      <span
-                        className={`text-[11px] font-bold px-2.5 py-1 rounded-full ${
-                          s.is_suspended
-                            ? 'bg-rose-500/15 text-rose-500'
-                            : daysLeft > 0
-                            ? 'bg-emerald-500/15 text-emerald-600'
-                            : 'bg-amber-500/15 text-amber-600'
-                        }`}
-                      >
+                      <span className={`text-[11px] font-bold px-2.5 py-1 rounded-full ${s.is_suspended ? 'bg-rose-500/15 text-rose-500' : daysLeft > 0 ? 'bg-emerald-500/15 text-emerald-600' : 'bg-amber-500/15 text-amber-600'}`}>
                         {s.is_suspended ? 'مجمّد' : `باقي ${daysLeft} يوم`}
                       </span>
                     </div>
@@ -383,13 +398,7 @@ export function AdminPanel({ onLogout }: { onLogout: () => void }) {
                         رقم الدخول: <strong dir="ltr" className="text-slate-900 dark:text-white">{s.phone || 'غير مسجل'}</strong>
                       </span>
                       {s.phone && (
-                        <button
-                          onClick={() => {
-                            navigator.clipboard?.writeText(s.phone);
-                            notify(`تم نسخ رقم الدخول: ${s.phone}`);
-                          }}
-                          className="text-indigo-500 hover:underline flex items-center gap-1 text-[11px] font-bold cursor-pointer"
-                        >
+                        <button onClick={() => { navigator.clipboard?.writeText(s.phone); notify(`تم نسخ رقم الدخول: ${s.phone}`); }} className="text-indigo-500 hover:underline flex items-center gap-1 text-[11px] font-bold cursor-pointer">
                           <Copy size={13} /> نسخ
                         </button>
                       )}
@@ -400,28 +409,14 @@ export function AdminPanel({ onLogout }: { onLogout: () => void }) {
                     </div>
 
                     <div className="flex flex-wrap gap-2 pt-1">
-                      <button onClick={() => manageShop(s, false, 30)} className="px-3 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-bold cursor-pointer">
-                        +30 يوم
-                      </button>
-                      <button
-                        onClick={() => {
-                          setResetTarget(s);
-                          setNewPassword(String(Math.floor(100000 + Math.random() * 900000)));
-                        }}
-                        className="px-3 py-1.5 rounded-xl bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 text-xs font-bold flex items-center gap-1 cursor-pointer"
-                      >
+                      <button onClick={() => manageShop(s, false, 30)} className="px-3 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-bold cursor-pointer">+30 يوم</button>
+                      <button onClick={() => { setResetTarget(s); setNewPassword(String(Math.floor(100000 + Math.random() * 900000))); }} className="px-3 py-1.5 rounded-xl bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 text-xs font-bold flex items-center gap-1 cursor-pointer">
                         <Key size={14} weight="duotone" /> كلمة سر جديدة
                       </button>
-                      <button
-                        onClick={() => manageShop(s, !s.is_suspended, 0)}
-                        className="px-3 py-1.5 rounded-xl bg-amber-500/15 text-amber-700 dark:text-amber-400 text-xs font-bold flex items-center gap-1 cursor-pointer"
-                      >
+                      <button onClick={() => manageShop(s, !s.is_suspended, 0)} className="px-3 py-1.5 rounded-xl bg-amber-500/15 text-amber-700 dark:text-amber-400 text-xs font-bold flex items-center gap-1 cursor-pointer">
                         <Prohibit size={14} /> {s.is_suspended ? 'فك التجميد' : 'تجميد'}
                       </button>
-                      <button
-                        onClick={() => setDeleteTarget(s)}
-                        className="px-3 py-1.5 rounded-xl bg-rose-500/10 text-rose-500 text-xs font-bold flex items-center gap-1 cursor-pointer"
-                      >
+                      <button onClick={() => setDeleteTarget(s)} className="px-3 py-1.5 rounded-xl bg-rose-500/10 text-rose-500 text-xs font-bold flex items-center gap-1 cursor-pointer">
                         <Trash size={14} weight="duotone" /> حذف
                       </button>
                     </div>
@@ -464,39 +459,18 @@ export function AdminPanel({ onLogout }: { onLogout: () => void }) {
             </div>
 
             {codes.length === 0 ? (
-              <div className="bg-white dark:bg-slate-900 rounded-3xl p-10 text-center text-xs text-slate-400">
-                اضغط «توليد الأكواد» بالأعلى وستظهر الأكواد فوراً هنا
-              </div>
+              <div className="bg-white dark:bg-slate-900 rounded-3xl p-10 text-center text-xs text-slate-400">اضغط «توليد الأكواد» بالأعلى وستظهر الأكواد فوراً هنا</div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                 {codes.map((c) => (
-                  <div
-                    key={c.code}
-                    className={`p-4 rounded-2xl border flex items-center justify-between ${
-                      c.is_used
-                        ? 'bg-slate-100/60 dark:bg-slate-900/40 border-slate-200/60 dark:border-slate-800 opacity-60'
-                        : 'bg-white dark:bg-slate-900 border-emerald-500/35'
-                    }`}
-                  >
+                  <div key={c.code} className={`p-4 rounded-2xl border flex items-center justify-between ${c.is_used ? 'bg-slate-100/60 dark:bg-slate-900/40 border-slate-200/60 dark:border-slate-800 opacity-60' : 'bg-white dark:bg-slate-900 border-emerald-500/35'}`}>
                     <div>
                       <div className="font-extrabold text-sm tracking-wider" dir="ltr">{c.code}</div>
-                      <div className="text-[11px] text-slate-400 mt-0.5">
-                        {c.plan.toUpperCase()} • {c.duration_days} يوم {c.note ? `• ${c.note}` : ''}
-                      </div>
-                      {c.is_used && (
-                        <div className="text-[10px] text-rose-500 font-bold mt-0.5">
-                          مستخدم من: {c.used_by_shop_name}
-                        </div>
-                      )}
+                      <div className="text-[11px] text-slate-400 mt-0.5">{c.plan.toUpperCase()} • {c.duration_days} يوم {c.note ? `• ${c.note}` : ''}</div>
+                      {c.is_used && <div className="text-[10px] text-rose-500 font-bold mt-0.5">مستخدم من: {c.used_by_shop_name}</div>}
                     </div>
                     {!c.is_used && (
-                      <button
-                        onClick={() => {
-                          navigator.clipboard?.writeText(c.code);
-                          notify(`تم نسخ الكود: ${c.code}`);
-                        }}
-                        className="p-2.5 rounded-xl bg-emerald-500/10 text-emerald-600 hover:bg-emerald-500/20 cursor-pointer"
-                      >
+                      <button onClick={() => { navigator.clipboard?.writeText(c.code); notify(`تم نسخ الكود: ${c.code}`); }} className="p-2.5 rounded-xl bg-emerald-500/10 text-emerald-600 hover:bg-emerald-500/20 cursor-pointer">
                         <Copy size={16} />
                       </button>
                     )}
@@ -538,39 +512,42 @@ export function AdminPanel({ onLogout }: { onLogout: () => void }) {
                 </label>
 
                 {adminShamQr && (
-                  <button
-                    type="button"
-                    onClick={() => setAdminShamQr(null)}
-                    className="px-3.5 py-3 rounded-2xl bg-rose-500/10 text-rose-500 text-xs font-bold cursor-pointer"
-                  >
+                  <button type="button" onClick={() => setAdminShamQr(null)} className="px-3.5 py-3 rounded-2xl bg-rose-500/10 text-rose-500 text-xs font-bold cursor-pointer">
                     حذف الصورة
                   </button>
                 )}
               </div>
+
+              {settingsMsg && (
+                <div
+                  className={`p-3.5 rounded-2xl text-xs font-bold flex items-center gap-2 ${
+                    settingsMsg.ok
+                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30'
+                      : 'bg-rose-500/15 text-rose-600 dark:text-rose-300 border border-rose-500/35'
+                  }`}
+                >
+                  {settingsMsg.ok ? <CheckCircle size={18} weight="fill" className="shrink-0" /> : <WarningCircle size={18} weight="fill" className="shrink-0" />}
+                  <span>{settingsMsg.text}</span>
+                </div>
+              )}
 
               <button
                 disabled={savingSettings}
                 onClick={savePaymentSettings}
                 className="w-full py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-xs cursor-pointer disabled:opacity-50 shadow-lg shadow-emerald-600/20"
               >
-                {savingSettings ? 'جاري الحفظ والتعميم...' : 'حفظ الإعدادات وتعميمها على كل التطبيقات'}
+                {savingSettings ? 'جاري الحفظ والتأكيد من السيرفر...' : 'حفظ الإعدادات وتعميمها على كل التطبيقات'}
               </button>
             </div>
 
             <div className="flex flex-col items-center justify-center p-6 rounded-3xl bg-slate-50 dark:bg-slate-950 border-2 border-dashed border-indigo-400/40 text-center">
               {adminShamQr ? (
-                <img
-                  src={adminShamQr}
-                  alt="Admin Sham Cash QR"
-                  className="w-48 h-48 object-contain rounded-2xl bg-white p-2 shadow-md"
-                />
+                <img src={adminShamQr} alt="Admin Sham Cash QR" className="w-48 h-48 object-contain rounded-2xl bg-white p-2 shadow-md" />
               ) : (
                 <QrCode size={84} weight="duotone" className="text-indigo-500 mb-2" />
               )}
               <p className="text-xs font-bold mt-3 text-slate-600 dark:text-slate-300">
-                {adminShamQr
-                  ? 'معاينة الباركود كما سيظهر للتجار عند الدفع'
-                  : 'ارفع لقطة شاشة لباركود حسابك من تطبيق شام كاش'}
+                {adminShamQr ? 'معاينة الباركود كما سيظهر للتجار عند الدفع' : 'ارفع لقطة شاشة لباركود حسابك من تطبيق شام كاش'}
               </p>
               {adminShamId && (
                 <p className="text-xs font-extrabold text-indigo-600 dark:text-indigo-400 mt-1" dir="ltr">
@@ -627,7 +604,7 @@ export function AdminPanel({ onLogout }: { onLogout: () => void }) {
       </AnimatePresence>
 
       {toast && (
-        <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="fixed bottom-6 left-1/2 -translate-x-1/2 bg-indigo-600 text-white px-5 py-3 rounded-2xl text-xs font-bold shadow-xl">
+        <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 bg-indigo-600 text-white px-5 py-3 rounded-2xl text-xs font-bold shadow-xl text-center">
           {toast}
         </motion.div>
       )}

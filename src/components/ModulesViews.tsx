@@ -629,7 +629,7 @@ export function InventoryView({
 }
 
 /* =========================================================
-   3) شاشة المحل والاشتراك (يعرض باركودك وحسابك الحقيقي من السيرفر!)
+   3) شاشة المحل والاشتراك (يعرض باركودك وحسابك الحقيقي من السيرفر + كاش أوفلاين)
    ========================================================= */
 export function SettingsView({
   settings,
@@ -656,22 +656,36 @@ export function SettingsView({
   const [voucherCode, setVoucherCode] = useState('');
   const [busy, setBusy] = useState(false);
 
-  // جلب بيانات شام كاش الرسمية الخاصة بالإدارة من السيرفر
-  const [officialShamId, setOfficialShamId] = useState('');
-  const [officialShamQr, setOfficialShamQr] = useState<string | null>(null);
+  const [officialShamId, setOfficialShamId] = useState(() => {
+    try {
+      const c = JSON.parse(localStorage.getItem('alwafi_official_payment_v1') || '{}');
+      return c.sham_cash_id || '';
+    } catch {
+      return '';
+    }
+  });
+  const [officialShamQr, setOfficialShamQr] = useState<string | null>(() => {
+    try {
+      const c = JSON.parse(localStorage.getItem('alwafi_official_payment_v1') || '{}');
+      return c.sham_cash_qr || null;
+    } catch {
+      return null;
+    }
+  });
 
   useEffect(() => {
-    supabase
-      .from('app_payment_settings')
-      .select('sham_cash_id, sham_cash_qr')
-      .eq('id', 1)
-      .maybeSingle()
-      .then(({ data }) => {
-        if (data) {
-          setOfficialShamId(data.sham_cash_id || '');
-          setOfficialShamQr(data.sham_cash_qr || null);
+    supabase.rpc('get_payment_settings').then(({ data }) => {
+      if (data) {
+        const d = data as { sham_cash_id?: string; sham_cash_qr?: string | null };
+        setOfficialShamId(d.sham_cash_id || '');
+        setOfficialShamQr(d.sham_cash_qr || null);
+        try {
+          localStorage.setItem('alwafi_official_payment_v1', JSON.stringify(d));
+        } catch {
+          // تجاهل
         }
-      });
+      }
+    });
   }, []);
 
   const handleQrUpload = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -690,7 +704,6 @@ export function SettingsView({
 
   return (
     <div className="space-y-6">
-      {/* 1) إعدادات باركود شام كاش الخاص بمحل التاجر */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-3xl p-6 grid grid-cols-1 md:grid-cols-2 gap-6">
         <div className="space-y-3.5">
           <div className="flex items-center justify-between">
@@ -726,14 +739,13 @@ export function SettingsView({
         </div>
       </div>
 
-      {/* 2) مركز الاشتراك + باركود وحساب شام كاش الرسمي للإدارة */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-3xl p-6 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="font-extrabold text-lg flex items-center gap-2"><VipCrownIcon size={24} /> باقات اشتراك «الوافي»</h3>
             <p className="text-xs text-slate-400 mt-0.5">المتبقي في اشتراكك الحالي: <strong className="text-emerald-600">{daysRemaining} يوم</strong></p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <div className="flex bg-slate-100 dark:bg-slate-950 p-1 rounded-2xl border border-slate-200 dark:border-slate-800">
               <button onClick={() => setBillingCycle('monthly')} className={`px-3.5 py-1.5 rounded-xl text-xs font-bold cursor-pointer ${billingCycle === 'monthly' ? 'bg-emerald-600 text-white' : 'text-slate-500'}`}>شهري</button>
               <button onClick={() => setBillingCycle('yearly')} className={`px-3.5 py-1.5 rounded-xl text-xs font-bold cursor-pointer ${billingCycle === 'yearly' ? 'bg-emerald-600 text-white' : 'text-slate-500'}`}>سنوي (شهرين مجاناً)</button>
@@ -772,7 +784,6 @@ export function SettingsView({
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
-          {/* بطاقة الدفع عبر شام كاش مع باركودك ورقمك الحقيقي */}
           <div className="p-5 rounded-3xl bg-indigo-500/10 border border-indigo-500/25 space-y-3.5">
             <div className="flex items-center gap-2 font-extrabold text-xs text-indigo-700 dark:text-indigo-300">
               <ShamCashIcon size={24} /> الدفع عبر شام كاش (فتح فوري بالثقة 24 ساعة)
@@ -780,23 +791,17 @@ export function SettingsView({
 
             {officialShamQr && (
               <div className="flex flex-col items-center p-3 rounded-2xl bg-white dark:bg-slate-950 border border-indigo-500/20">
-                <img
-                  src={officialShamQr}
-                  alt="QR الإدارة"
-                  className="w-40 h-40 object-contain rounded-xl bg-white p-1"
-                />
-                <span className="text-[11px] font-bold text-slate-500 mt-1.5">
-                  امسح الباركود أو انسخ رقم الحساب بالأسفل
-                </span>
+                <img src={officialShamQr} alt="QR الإدارة" className="w-44 h-44 object-contain rounded-xl bg-white p-1" />
+                <span className="text-[11px] font-bold text-slate-500 mt-1.5">امسح الباركود أو انسخ رقم الحساب بالأسفل</span>
               </div>
             )}
 
             <div className="p-3 rounded-2xl bg-white/80 dark:bg-slate-950/80 border border-indigo-500/20 flex items-center justify-between gap-2 text-xs">
-              <div>
+              <div className="min-w-0">
                 <span className="text-slate-500 block text-[11px]">
                   حوّل مبلغ <strong className="text-emerald-600">${priceUsd}</strong> إلى حساب إدارة الوافي:
                 </span>
-                <strong dir="ltr" className="text-indigo-700 dark:text-indigo-300 text-sm">
+                <strong dir="ltr" className="text-indigo-700 dark:text-indigo-300 text-sm break-all">
                   {officialShamId || 'تواصل واتساب للحصول على الحساب'}
                 </strong>
               </div>
@@ -814,12 +819,12 @@ export function SettingsView({
               )}
             </div>
 
-            <div className="flex gap-2">
+            <div className="flex flex-col sm:flex-row gap-2">
               <input
                 value={transferRef}
                 onChange={(e) => setTransferRef(e.target.value)}
                 placeholder="أدخل رقم عملية التحويل..."
-                className="flex-1 px-3 py-2.5 rounded-xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-bold"
+                className="w-full sm:flex-1 px-3 py-2.5 rounded-xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-bold"
               />
               <button
                 disabled={busy}
@@ -831,14 +836,13 @@ export function SettingsView({
                   onToast(res.msg);
                   if (res.ok) setTransferRef('');
                 }}
-                className="px-4 py-2.5 rounded-xl bg-indigo-600 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-indigo-600 text-white text-xs font-bold cursor-pointer disabled:opacity-50 shrink-0"
               >
                 تم التحويل
               </button>
             </div>
           </div>
 
-          {/* بطاقة كود الشحن */}
           <div className="p-5 rounded-3xl bg-emerald-500/10 border border-emerald-500/25 flex flex-col justify-between space-y-3">
             <div className="space-y-2">
               <div className="flex items-center gap-2 font-extrabold text-xs text-emerald-700 dark:text-emerald-300">
@@ -848,9 +852,9 @@ export function SettingsView({
                 إذا اشتريت كود اشتراك من الإدارة أو المندوب، أدخله هنا لتفعيل باقتك فوراً بدون انتظار (30 يوم أو 365 يوم):
               </p>
             </div>
-            <div className="flex gap-2">
-              <input value={voucherCode} onChange={(e) => setVoucherCode(e.target.value)} placeholder="WAFI-VIP-M-XXXXXX" dir="ltr" className="flex-1 px-3 py-2.5 rounded-xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-bold text-left" />
-              <button disabled={busy} onClick={async () => { if (!voucherCode.trim()) return; setBusy(true); const res = await onRedeemCode(voucherCode); setBusy(false); onToast(res.msg); if (res.ok) setVoucherCode(''); }} className="px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold cursor-pointer disabled:opacity-50">تفعيل</button>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input value={voucherCode} onChange={(e) => setVoucherCode(e.target.value)} placeholder="WAFI-VIP-M-XXXXXX" dir="ltr" className="w-full sm:flex-1 px-3 py-2.5 rounded-xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-bold text-left" />
+              <button disabled={busy} onClick={async () => { if (!voucherCode.trim()) return; setBusy(true); const res = await onRedeemCode(voucherCode); setBusy(false); onToast(res.msg); if (res.ok) setVoucherCode(''); }} className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold cursor-pointer disabled:opacity-50 shrink-0">تفعيل</button>
             </div>
           </div>
         </div>
