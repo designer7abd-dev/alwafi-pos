@@ -3,15 +3,46 @@ import { createClient } from '@supabase/supabase-js';
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL as string;
 const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY as string;
 
-export const supabase = createClient(supabaseUrl, supabaseAnonKey);
+/* تخزين آمن مزدوج يحمي الجلسة من الضياع في WebView الأندرويد */
+const persistentStorage = {
+  getItem: (key: string): string | null => {
+    try {
+      return window.localStorage.getItem(key);
+    } catch {
+      return null;
+    }
+  },
+  setItem: (key: string, value: string): void => {
+    try {
+      window.localStorage.setItem(key, value);
+    } catch {
+      // تجاهل
+    }
+  },
+  removeItem: (key: string): void => {
+    try {
+      window.localStorage.removeItem(key);
+    } catch {
+      // تجاهل
+    }
+  },
+};
 
-/* تحويل رقم الجوال لمعرّف تسجيل دخول داخلي نظيف */
+export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
+  auth: {
+    persistSession: true,
+    autoRefreshToken: true,
+    detectSessionInUrl: false,
+    storageKey: 'alwafi_auth_token_v1',
+    storage: persistentStorage,
+  },
+});
+
 export function phoneToInternalEmail(rawPhone: string): string {
   const digits = rawPhone.replace(/\D/g, '');
   return `p_${digits}@alwafi.app`;
 }
 
-/* ضغط صورة QR شام كاش لحجم ريشة (< 25KB) لحماية مساحة السحابة */
 export function compressImageToDataUrl(file: File, maxDim = 320): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();

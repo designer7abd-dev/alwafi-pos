@@ -1,4 +1,4 @@
-import { useMemo, useState, type ChangeEvent } from 'react';
+import { useEffect, useMemo, useState, type ChangeEvent } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Bell,
@@ -8,6 +8,7 @@ import {
   CheckCircle,
   ClipboardText,
   CloudArrowUp,
+  Copy,
   CurrencyDollar,
   Hourglass,
   Money,
@@ -31,7 +32,7 @@ import type {
   StockAdjustment,
   SubscriptionPlan,
 } from '../types';
-import { compressImageToDataUrl } from '../lib/supabase';
+import { compressImageToDataUrl, supabase } from '../lib/supabase';
 import { AnimatedNumber, RadarPulseIcon, ShamCashIcon, VipCrownIcon } from './WafiIcons';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
 
@@ -295,7 +296,7 @@ export function DashboardView({
 }
 
 /* =========================================================
-   2) شاشة المستودع واللوازم والجرد السريع (مدموجة بماسح الباركود)
+   2) شاشة المستودع واللوازم والجرد السريع
    ========================================================= */
 export function InventoryView({
   products,
@@ -405,7 +406,6 @@ export function InventoryView({
         </button>
       </div>
 
-      {/* نموذج إضافة بضاعة + زر الكاميرا للباركود */}
       <AnimatePresence>
         {showAdd && (
           <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} className="overflow-hidden">
@@ -422,12 +422,7 @@ export function InventoryView({
                   <label className="text-[11px] font-bold text-slate-500 block mb-1">رقم الباركود (امسحه بالكاميرا أو اكتبه)</label>
                   <div className="flex gap-1.5">
                     <input value={barcode} onChange={(e) => setBarcode(e.target.value)} placeholder="امسح أو اتركه تلقائياً" dir="ltr" className="flex-1 p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-left font-bold" />
-                    <button
-                      type="button"
-                      onClick={() => setScanMode('add')}
-                      className="px-3.5 rounded-xl bg-emerald-600 text-white flex items-center justify-center cursor-pointer"
-                      title="مسح باركود بالكاميرا"
-                    >
+                    <button type="button" onClick={() => setScanMode('add')} className="px-3.5 rounded-xl bg-emerald-600 text-white flex items-center justify-center cursor-pointer" title="مسح باركود بالكاميرا">
                       <Camera size={19} weight="duotone" />
                     </button>
                   </div>
@@ -560,19 +555,9 @@ export function InventoryView({
                 <ClipboardText size={20} weight="duotone" className="text-indigo-500" /> جرد الرفوف السريع
               </h4>
               <div className="flex items-center gap-2">
-                <input
-                  value={auditSearch}
-                  onChange={(e) => setAuditSearch(e.target.value)}
-                  placeholder="بحث بالاسم أو الباركود..."
-                  className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs"
-                />
-                {auditSearch && (
-                  <button onClick={() => setAuditSearch('')} className="px-2.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold cursor-pointer">الكل</button>
-                )}
-                <button
-                  onClick={() => setScanMode('audit')}
-                  className="px-3.5 py-2 rounded-xl bg-indigo-600 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-                >
+                <input value={auditSearch} onChange={(e) => setAuditSearch(e.target.value)} placeholder="بحث بالاسم أو الباركود..." className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs" />
+                {auditSearch && <button onClick={() => setAuditSearch('')} className="px-2.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold cursor-pointer">الكل</button>}
+                <button onClick={() => setScanMode('audit')} className="px-3.5 py-2 rounded-xl bg-indigo-600 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer">
                   <Camera size={16} weight="duotone" /> امسح للجرد
                 </button>
               </div>
@@ -621,7 +606,6 @@ export function InventoryView({
         </div>
       )}
 
-      {/* كاميرا الباركود للمستودع (إضافة مادة أو جرد سريع) */}
       <AnimatePresence>
         {scanMode && (
           <BarcodeScannerModal
@@ -634,9 +618,7 @@ export function InventoryView({
               }
               setAuditSearch(code);
               const found = products.find((p) => p.barcode === code);
-              return found
-                ? { ok: true, label: `تم العثور على: ${found.name}` }
-                : { ok: false, label: `لا توجد مادة مسجلة بالباركود ${code}` };
+              return found ? { ok: true, label: `تم العثور على: ${found.name}` } : { ok: false, label: `لا توجد مادة مسجلة بالباركود ${code}` };
             }}
             onClose={() => setScanMode(null)}
           />
@@ -647,7 +629,7 @@ export function InventoryView({
 }
 
 /* =========================================================
-   3) شاشة المحل والاشتراك
+   3) شاشة المحل والاشتراك (يعرض باركودك وحسابك الحقيقي من السيرفر!)
    ========================================================= */
 export function SettingsView({
   settings,
@@ -674,6 +656,24 @@ export function SettingsView({
   const [voucherCode, setVoucherCode] = useState('');
   const [busy, setBusy] = useState(false);
 
+  // جلب بيانات شام كاش الرسمية الخاصة بالإدارة من السيرفر
+  const [officialShamId, setOfficialShamId] = useState('');
+  const [officialShamQr, setOfficialShamQr] = useState<string | null>(null);
+
+  useEffect(() => {
+    supabase
+      .from('app_payment_settings')
+      .select('sham_cash_id, sham_cash_qr')
+      .eq('id', 1)
+      .maybeSingle()
+      .then(({ data }) => {
+        if (data) {
+          setOfficialShamId(data.sham_cash_id || '');
+          setOfficialShamQr(data.sham_cash_qr || null);
+        }
+      });
+  }, []);
+
   const handleQrUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -690,6 +690,7 @@ export function SettingsView({
 
   return (
     <div className="space-y-6">
+      {/* 1) إعدادات باركود شام كاش الخاص بمحل التاجر */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-3xl p-6 grid grid-cols-1 md:grid-cols-2 gap-6">
         <div className="space-y-3.5">
           <div className="flex items-center justify-between">
@@ -704,7 +705,7 @@ export function SettingsView({
             <input value={settings.shopName} onChange={(e) => onUpdateSettings({ shopName: e.target.value })} className="w-full p-3 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm font-bold" />
           </div>
           <div>
-            <label className="text-xs font-bold text-slate-500 block mb-1">رقم حساب شام كاش الخاص بمحلك</label>
+            <label className="text-xs font-bold text-slate-500 block mb-1">رقم حساب شام كاش الخاص بمحلك (لاستقبال الدفع من زبائنك)</label>
             <input value={settings.shopShamCashId} onChange={(e) => onUpdateSettings({ shopShamCashId: e.target.value })} placeholder="أدخل رقم حساب محلك بشام كاش" dir="ltr" className="w-full p-3 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm font-bold text-left" />
           </div>
           <label className="inline-flex items-center gap-2 px-4 py-3 rounded-2xl bg-indigo-600 text-white text-xs font-bold cursor-pointer hover:brightness-110">
@@ -725,6 +726,7 @@ export function SettingsView({
         </div>
       </div>
 
+      {/* 2) مركز الاشتراك + باركود وحساب شام كاش الرسمي للإدارة */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-3xl p-6 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -770,18 +772,82 @@ export function SettingsView({
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
-          <div className="p-4 rounded-2xl bg-indigo-500/10 border border-indigo-500/25 space-y-3">
-            <div className="flex items-center gap-2 font-extrabold text-xs text-indigo-700 dark:text-indigo-300"><ShamCashIcon size={24} /> الدفع عبر شام كاش (فتح فوري بالثقة 24 ساعة)</div>
-            <p className="text-[11px] text-slate-500">حوّل قيمة الباقة (<strong>${priceUsd}</strong>) لحساب إدارة الوافي: <strong dir="ltr" className="text-indigo-600 dark:text-indigo-300">SC-WAFI-OFFICIAL-01</strong> ثم أدخل رقم العملية:</p>
+          {/* بطاقة الدفع عبر شام كاش مع باركودك ورقمك الحقيقي */}
+          <div className="p-5 rounded-3xl bg-indigo-500/10 border border-indigo-500/25 space-y-3.5">
+            <div className="flex items-center gap-2 font-extrabold text-xs text-indigo-700 dark:text-indigo-300">
+              <ShamCashIcon size={24} /> الدفع عبر شام كاش (فتح فوري بالثقة 24 ساعة)
+            </div>
+
+            {officialShamQr && (
+              <div className="flex flex-col items-center p-3 rounded-2xl bg-white dark:bg-slate-950 border border-indigo-500/20">
+                <img
+                  src={officialShamQr}
+                  alt="QR الإدارة"
+                  className="w-40 h-40 object-contain rounded-xl bg-white p-1"
+                />
+                <span className="text-[11px] font-bold text-slate-500 mt-1.5">
+                  امسح الباركود أو انسخ رقم الحساب بالأسفل
+                </span>
+              </div>
+            )}
+
+            <div className="p-3 rounded-2xl bg-white/80 dark:bg-slate-950/80 border border-indigo-500/20 flex items-center justify-between gap-2 text-xs">
+              <div>
+                <span className="text-slate-500 block text-[11px]">
+                  حوّل مبلغ <strong className="text-emerald-600">${priceUsd}</strong> إلى حساب إدارة الوافي:
+                </span>
+                <strong dir="ltr" className="text-indigo-700 dark:text-indigo-300 text-sm">
+                  {officialShamId || 'تواصل واتساب للحصول على الحساب'}
+                </strong>
+              </div>
+              {officialShamId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(officialShamId);
+                    onToast('تم نسخ رقم حساب شام كاش');
+                  }}
+                  className="px-3 py-2 rounded-xl bg-indigo-600/15 text-indigo-700 dark:text-indigo-300 font-bold text-[11px] flex items-center gap-1 cursor-pointer shrink-0"
+                >
+                  <Copy size={14} /> نسخ
+                </button>
+              )}
+            </div>
+
             <div className="flex gap-2">
-              <input value={transferRef} onChange={(e) => setTransferRef(e.target.value)} placeholder="رقم عملية شام كاش..." className="flex-1 px-3 py-2.5 rounded-xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-bold" />
-              <button disabled={busy} onClick={async () => { if (!transferRef.trim()) return onToast('أدخل رقم العملية أولاً'); setBusy(true); const res = await onSubmitShamRequest(selectedPlan, billingCycle, transferRef); setBusy(false); onToast(res.msg); if (res.ok) setTransferRef(''); }} className="px-4 py-2.5 rounded-xl bg-indigo-600 text-white text-xs font-bold cursor-pointer disabled:opacity-50">تم التحويل</button>
+              <input
+                value={transferRef}
+                onChange={(e) => setTransferRef(e.target.value)}
+                placeholder="أدخل رقم عملية التحويل..."
+                className="flex-1 px-3 py-2.5 rounded-xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-bold"
+              />
+              <button
+                disabled={busy}
+                onClick={async () => {
+                  if (!transferRef.trim()) return onToast('أدخل رقم العملية أولاً');
+                  setBusy(true);
+                  const res = await onSubmitShamRequest(selectedPlan, billingCycle, transferRef);
+                  setBusy(false);
+                  onToast(res.msg);
+                  if (res.ok) setTransferRef('');
+                }}
+                className="px-4 py-2.5 rounded-xl bg-indigo-600 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                تم التحويل
+              </button>
             </div>
           </div>
 
-          <div className="p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/25 space-y-3">
-            <div className="flex items-center gap-2 font-extrabold text-xs text-emerald-700 dark:text-emerald-300"><Ticket size={20} weight="duotone" /> تفعيل بكود شحن (شهري أو سنوي)</div>
-            <p className="text-[11px] text-slate-500">أدخل كود الاشتراك الذي حصلت عليه لتمديد اشتراكك فوراً:</p>
+          {/* بطاقة كود الشحن */}
+          <div className="p-5 rounded-3xl bg-emerald-500/10 border border-emerald-500/25 flex flex-col justify-between space-y-3">
+            <div className="space-y-2">
+              <div className="flex items-center gap-2 font-extrabold text-xs text-emerald-700 dark:text-emerald-300">
+                <Ticket size={20} weight="duotone" /> تفعيل بكود شحن (شهري أو سنوي)
+              </div>
+              <p className="text-[11px] text-slate-500 leading-relaxed">
+                إذا اشتريت كود اشتراك من الإدارة أو المندوب، أدخله هنا لتفعيل باقتك فوراً بدون انتظار (30 يوم أو 365 يوم):
+              </p>
+            </div>
             <div className="flex gap-2">
               <input value={voucherCode} onChange={(e) => setVoucherCode(e.target.value)} placeholder="WAFI-VIP-M-XXXXXX" dir="ltr" className="flex-1 px-3 py-2.5 rounded-xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-bold text-left" />
               <button disabled={busy} onClick={async () => { if (!voucherCode.trim()) return; setBusy(true); const res = await onRedeemCode(voucherCode); setBusy(false); onToast(res.msg); if (res.ok) setVoucherCode(''); }} className="px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold cursor-pointer disabled:opacity-50">تفعيل</button>

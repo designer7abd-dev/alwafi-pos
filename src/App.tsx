@@ -30,6 +30,32 @@ import { AboutDeveloperCard } from './components/AboutDeveloperCard';
 import { AuthAndOnboarding } from './components/AuthAndOnboarding';
 import { AdminPanel } from './components/AdminPanel';
 
+const CACHED_SESSION_KEY = 'alwafi_saved_identity_v1';
+
+interface CachedIdentity {
+  userId: string;
+  isAdmin: boolean;
+  shop: CloudShopRecord | null;
+}
+
+function readCachedIdentity(): CachedIdentity | null {
+  try {
+    const raw = localStorage.getItem(CACHED_SESSION_KEY);
+    return raw ? (JSON.parse(raw) as CachedIdentity) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedIdentity(data: CachedIdentity | null) {
+  try {
+    if (!data) localStorage.removeItem(CACHED_SESSION_KEY);
+    else localStorage.setItem(CACHED_SESSION_KEY, JSON.stringify(data));
+  } catch {
+    // تجاهل
+  }
+}
+
 const NAV_ITEMS: { id: NavTab; label: string; icon: typeof House }[] = [
   { id: 'dashboard', label: 'النبض', icon: House },
   { id: 'pos', label: 'الكاشير', icon: ShoppingCart },
@@ -316,11 +342,14 @@ function ShopWorkspace({
 }
 
 export default function App() {
-  const [booting, setBooting] = useState(true);
+  const initialCached = readCachedIdentity();
+
+  // إذا كان هناك دخول محفوظ مسبقاً، نفتح مباشرة بدون شاشة انتظار أو إعادة تسجيل دخول
+  const [booting, setBooting] = useState(!initialCached);
   const [dark, setDark] = useState(false);
-  const [isAdmin, setIsAdmin] = useState(false);
-  const [userId, setUserId] = useState<string | null>(null);
-  const [cloudShop, setCloudShop] = useState<CloudShopRecord | null>(null);
+  const [isAdmin, setIsAdmin] = useState(Boolean(initialCached?.isAdmin));
+  const [userId, setUserId] = useState<string | null>(initialCached?.userId || null);
+  const [cloudShop, setCloudShop] = useState<CloudShopRecord | null>(initialCached?.shop || null);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark);
@@ -330,37 +359,49 @@ export default function App() {
     initOtaUpdater();
   }, []);
 
-  const restoreSession = useCallback(async () => {
+  const syncSessionInBackground = useCallback(async () => {
     try {
       const { data } = await supabase.auth.getSession();
       const session = data.session;
+
       if (!session?.user) {
-        setUserId(null);
-        setCloudShop(null);
-        setIsAdmin(false);
+        // إذا كان أوفلاين ولدينا هوية محفوظة مسبقاً، نبقي المستخدم داخل محله ولا نطرده!
+        if (!navigator.onLine && readCachedIdentity()) return;
         return;
       }
-      const { data: adminFlag } = await supabase.rpc('is_wafi_admin');
-      if (adminFlag) {
+
+      const { data: adminFlag, error: adminErr } = await supabase.rpc('is_wafi_admin');
+      if (!adminErr && adminFlag) {
         setIsAdmin(true);
         setUserId(session.user.id);
+        writeCachedIdentity({ userId: session.user.id, isAdmin: true, shop: null });
         return;
       }
-      const { data: shopRow } = await supabase.from('shops').select('*').eq('owner_id', session.user.id).maybeSingle();
+
+      const { data: shopRow } = await supabase
+        .from('shops')
+        .select('*')
+        .eq('owner_id', session.user.id)
+        .maybeSingle();
+
       if (shopRow) {
+        const shop = shopRow as CloudShopRecord;
         setUserId(session.user.id);
-        setCloudShop(shopRow as CloudShopRecord);
+        setCloudShop(shop);
+        setIsAdmin(false);
+        writeCachedIdentity({ userId: session.user.id, isAdmin: false, shop });
       }
     } finally {
-      setTimeout(() => setBooting(false), 750);
+      setTimeout(() => setBooting(false), 450);
     }
   }, []);
 
   useEffect(() => {
-    restoreSession();
-  }, [restoreSession]);
+    syncSessionInBackground();
+  }, [syncSessionInBackground]);
 
   const handleLogout = async () => {
+    writeCachedIdentity(null);
     await supabase.auth.signOut();
     setIsAdmin(false);
     setUserId(null);
@@ -388,8 +429,16 @@ export default function App() {
         onShopReady={(uid, shop) => {
           setUserId(uid);
           setCloudShop(shop);
+          setIsAdmin(false);
+          writeCachedIdentity({ userId: uid, isAdmin: false, shop });
         }}
-        onAdminLoginSuccess={() => setIsAdmin(true)}
+        onAdminLoginSuccess={async () => {
+          const { data } = await supabase.auth.getSession();
+          const uid = data.session?.user?.id || 'admin';
+          setUserId(uid);
+          setIsAdmin(true);
+          writeCachedIdentity({ userId: uid, isAdmin: true, shop: null });
+        }}
       />
     );
   }

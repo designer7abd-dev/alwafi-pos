@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ChangeEvent } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   ArrowsClockwise,
@@ -6,6 +6,7 @@ import {
   Copy,
   Key,
   Prohibit,
+  QrCode,
   ShieldStar,
   SignOut,
   Storefront,
@@ -14,7 +15,7 @@ import {
   WarningCircle,
   X,
 } from '@phosphor-icons/react';
-import { supabase } from '../lib/supabase';
+import { compressImageToDataUrl, supabase } from '../lib/supabase';
 import type { BillingCycle, CloudShopRecord, SubscriptionPlan } from '../types';
 import { AlWafiLogo, ShamCashIcon, VipCrownIcon } from './WafiIcons';
 
@@ -43,13 +44,18 @@ interface CodeRow {
 }
 
 export function AdminPanel({ onLogout }: { onLogout: () => void }) {
-  const [tab, setTab] = useState<'payments' | 'shops' | 'codes'>('payments');
+  const [tab, setTab] = useState<'payments' | 'shops' | 'codes' | 'billing_settings'>('payments');
   const [shops, setShops] = useState<CloudShopRecord[]>([]);
   const [payments, setPayments] = useState<PaymentRequestRow[]>([]);
   const [codes, setCodes] = useState<CodeRow[]>([]);
   const [loading, setLoading] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+
+  // إعدادات شام كاش الخاصة بالإدارة
+  const [adminShamId, setAdminShamId] = useState('');
+  const [adminShamQr, setAdminShamQr] = useState<string | null>(null);
+  const [savingSettings, setSavingSettings] = useState(false);
 
   // مولد الأكواد
   const [genPlan, setGenPlan] = useState<'basic' | 'vip'>('vip');
@@ -71,13 +77,18 @@ export function AdminPanel({ onLogout }: { onLogout: () => void }) {
   const fetchAll = async () => {
     setLoading(true);
     setErrorBanner(null);
-    const { data, error } = await supabase.rpc('admin_get_dashboard');
-    if (error) {
-      setErrorBanner(`خطأ في جلب البيانات من السيرفر: ${error.message}`);
+    const [dashRes, settingsRes] = await Promise.all([
+      supabase.rpc('admin_get_dashboard'),
+      supabase.from('app_payment_settings').select('sham_cash_id, sham_cash_qr').eq('id', 1).maybeSingle(),
+    ]);
+
+    if (dashRes.error) {
+      setErrorBanner(`خطأ في جلب البيانات من السيرفر: ${dashRes.error.message}`);
       setLoading(false);
       return;
     }
-    const payload = data as {
+
+    const payload = dashRes.data as {
       shops: CloudShopRecord[];
       payments: PaymentRequestRow[];
       codes: CodeRow[];
@@ -85,12 +96,40 @@ export function AdminPanel({ onLogout }: { onLogout: () => void }) {
     setShops(payload?.shops || []);
     setPayments(payload?.payments || []);
     setCodes(payload?.codes || []);
+
+    if (settingsRes.data) {
+      setAdminShamId(settingsRes.data.sham_cash_id || '');
+      setAdminShamQr(settingsRes.data.sham_cash_qr || null);
+    }
     setLoading(false);
   };
 
   useEffect(() => {
     fetchAll();
   }, []);
+
+  const handleAdminQrUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const compressed = await compressImageToDataUrl(file, 360);
+      setAdminShamQr(compressed);
+      notify('تم تجهيز صورة الباركود — اضغط "حفظ الإعدادات" لتعميمها على كل التجار');
+    } catch {
+      notify('تعذر قراءة الصورة — اختر صورة أخرى');
+    }
+  };
+
+  const savePaymentSettings = async () => {
+    setSavingSettings(true);
+    const { data, error } = await supabase.rpc('admin_update_payment_settings', {
+      p_sham_cash_id: adminShamId,
+      p_sham_cash_qr: adminShamQr,
+    });
+    setSavingSettings(false);
+    if (error) return setErrorBanner(error.message);
+    notify((data as { msg: string }).msg);
+  };
 
   const reviewPayment = async (id: string, approve: boolean) => {
     const { data, error } = await supabase.rpc('admin_review_payment', {
@@ -232,10 +271,11 @@ export function AdminPanel({ onLogout }: { onLogout: () => void }) {
             { id: 'payments', label: `حوالات شام كاش (${pendingCount})` },
             { id: 'shops', label: `المشتركين (${shops.length})` },
             { id: 'codes', label: `توليد الأكواد (${codes.length})` },
+            { id: 'billing_settings', label: 'باركود وحساب شام كاش' },
           ].map((t) => (
             <button
               key={t.id}
-              onClick={() => setTab(t.id as 'payments' | 'shops' | 'codes')}
+              onClick={() => setTab(t.id as 'payments' | 'shops' | 'codes' | 'billing_settings')}
               className={`px-4 py-2 rounded-xl text-xs font-bold cursor-pointer ${
                 tab === t.id ? 'bg-indigo-600 text-white' : 'text-slate-500'
               }`}
@@ -300,7 +340,7 @@ export function AdminPanel({ onLogout }: { onLogout: () => void }) {
           </div>
         )}
 
-        {/* 2) المشتركين (مع رقم الدخول + تغيير كلمة السر + الحذف النهائي) */}
+        {/* 2) المشتركين */}
         {tab === 'shops' && (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {shops.length === 0 ? (
@@ -338,7 +378,6 @@ export function AdminPanel({ onLogout }: { onLogout: () => void }) {
                       </span>
                     </div>
 
-                    {/* رقم الدخول المسجل */}
                     <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200/70 dark:border-slate-800 flex items-center justify-between text-xs">
                       <span className="text-slate-500">
                         رقم الدخول: <strong dir="ltr" className="text-slate-900 dark:text-white">{s.phone || 'غير مسجل'}</strong>
@@ -361,10 +400,7 @@ export function AdminPanel({ onLogout }: { onLogout: () => void }) {
                     </div>
 
                     <div className="flex flex-wrap gap-2 pt-1">
-                      <button
-                        onClick={() => manageShop(s, false, 30)}
-                        className="px-3 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-bold cursor-pointer"
-                      >
+                      <button onClick={() => manageShop(s, false, 30)} className="px-3 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-bold cursor-pointer">
                         +30 يوم
                       </button>
                       <button
@@ -402,50 +438,27 @@ export function AdminPanel({ onLogout }: { onLogout: () => void }) {
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-5 grid grid-cols-1 sm:grid-cols-5 gap-3 items-end">
               <div>
                 <label className="text-[11px] font-bold text-slate-400 block mb-1">الباقة</label>
-                <select
-                  value={genPlan}
-                  onChange={(e) => setGenPlan(e.target.value as 'basic' | 'vip')}
-                  className="w-full p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-bold"
-                >
+                <select value={genPlan} onChange={(e) => setGenPlan(e.target.value as 'basic' | 'vip')} className="w-full p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-bold">
                   <option value="basic">الأساسية ($5 شهر / $50 سنة)</option>
                   <option value="vip">VIP ($10 شهر / $100 سنة)</option>
                 </select>
               </div>
               <div>
                 <label className="text-[11px] font-bold text-slate-400 block mb-1">المدة</label>
-                <select
-                  value={genCycle}
-                  onChange={(e) => setGenCycle(e.target.value as 'monthly' | 'yearly')}
-                  className="w-full p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-bold"
-                >
+                <select value={genCycle} onChange={(e) => setGenCycle(e.target.value as 'monthly' | 'yearly')} className="w-full p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-bold">
                   <option value="monthly">شهري (30 يوم)</option>
                   <option value="yearly">سنوي (365 يوم)</option>
                 </select>
               </div>
               <div>
                 <label className="text-[11px] font-bold text-slate-400 block mb-1">عدد الأكواد</label>
-                <input
-                  type="number"
-                  min={1}
-                  max={50}
-                  value={genCount}
-                  onChange={(e) => setGenCount(Number(e.target.value) || 1)}
-                  className="w-full p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-bold"
-                />
+                <input type="number" min={1} max={50} value={genCount} onChange={(e) => setGenCount(Number(e.target.value) || 1)} className="w-full p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-bold" />
               </div>
               <div>
                 <label className="text-[11px] font-bold text-slate-400 block mb-1">ملاحظة / اسم المندوب</label>
-                <input
-                  value={genNote}
-                  onChange={(e) => setGenNote(e.target.value)}
-                  placeholder="مثلاً: دفعة دمشق"
-                  className="w-full p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs"
-                />
+                <input value={genNote} onChange={(e) => setGenNote(e.target.value)} placeholder="مثلاً: دفعة دمشق" className="w-full p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs" />
               </div>
-              <button
-                onClick={generateCodes}
-                className="py-2.5 px-4 rounded-xl bg-indigo-600 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer"
-              >
+              <button onClick={generateCodes} className="py-2.5 px-4 rounded-xl bg-indigo-600 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer">
                 <Ticket size={16} weight="fill" /> توليد الأكواد
               </button>
             </div>
@@ -493,57 +506,101 @@ export function AdminPanel({ onLogout }: { onLogout: () => void }) {
             )}
           </div>
         )}
+
+        {/* 4) باركود وحساب شام كاش الخاص بك لاستلام الاشتراكات */}
+        {tab === 'billing_settings' && (
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 grid grid-cols-1 md:grid-cols-2 gap-6">
+            <div className="space-y-4">
+              <div className="flex items-center gap-2.5">
+                <ShamCashIcon size={32} />
+                <div>
+                  <h3 className="font-extrabold text-base">حساب شام كاش الرسمي لاستلام الاشتراكات</h3>
+                  <p className="text-xs text-slate-400">يظهر هذا الرقم والباركود تلقائياً لكل التجار في شاشة تجديد الاشتراك</p>
+                </div>
+              </div>
+
+              <div>
+                <label className="text-xs font-bold text-slate-500 block mb-1.5">رقم حساب شام كاش الخاص بك (أو المعرّف)*</label>
+                <input
+                  value={adminShamId}
+                  onChange={(e) => setAdminShamId(e.target.value)}
+                  placeholder="أدخل رقم حسابك في شام كاش..."
+                  dir="ltr"
+                  className="w-full p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm font-extrabold text-left"
+                />
+              </div>
+
+              <div className="flex flex-wrap gap-2.5">
+                <label className="inline-flex items-center gap-2 px-4 py-3 rounded-2xl bg-indigo-600 text-white text-xs font-bold cursor-pointer hover:brightness-110">
+                  <QrCode size={18} weight="bold" />
+                  {adminShamQr ? 'تغيير صورة باركود (QR)' : 'رفع صورة باركود (QR) شام كاش'}
+                  <input type="file" accept="image/*" onChange={handleAdminQrUpload} className="hidden" />
+                </label>
+
+                {adminShamQr && (
+                  <button
+                    type="button"
+                    onClick={() => setAdminShamQr(null)}
+                    className="px-3.5 py-3 rounded-2xl bg-rose-500/10 text-rose-500 text-xs font-bold cursor-pointer"
+                  >
+                    حذف الصورة
+                  </button>
+                )}
+              </div>
+
+              <button
+                disabled={savingSettings}
+                onClick={savePaymentSettings}
+                className="w-full py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-xs cursor-pointer disabled:opacity-50 shadow-lg shadow-emerald-600/20"
+              >
+                {savingSettings ? 'جاري الحفظ والتعميم...' : 'حفظ الإعدادات وتعميمها على كل التطبيقات'}
+              </button>
+            </div>
+
+            <div className="flex flex-col items-center justify-center p-6 rounded-3xl bg-slate-50 dark:bg-slate-950 border-2 border-dashed border-indigo-400/40 text-center">
+              {adminShamQr ? (
+                <img
+                  src={adminShamQr}
+                  alt="Admin Sham Cash QR"
+                  className="w-48 h-48 object-contain rounded-2xl bg-white p-2 shadow-md"
+                />
+              ) : (
+                <QrCode size={84} weight="duotone" className="text-indigo-500 mb-2" />
+              )}
+              <p className="text-xs font-bold mt-3 text-slate-600 dark:text-slate-300">
+                {adminShamQr
+                  ? 'معاينة الباركود كما سيظهر للتجار عند الدفع'
+                  : 'ارفع لقطة شاشة لباركود حسابك من تطبيق شام كاش'}
+              </p>
+              {adminShamId && (
+                <p className="text-xs font-extrabold text-indigo-600 dark:text-indigo-400 mt-1" dir="ltr">
+                  {adminShamId}
+                </p>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* نافذة تعيين كلمة سر جديدة لصاحب المحل */}
       <AnimatePresence>
         {resetTarget && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4"
-          >
-            <motion.div
-              initial={{ scale: 0.94 }}
-              animate={{ scale: 1 }}
-              exit={{ scale: 0.94 }}
-              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 max-w-md w-full space-y-4 shadow-2xl"
-            >
+          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4">
+            <motion.div initial={{ scale: 0.94 }} animate={{ scale: 1 }} exit={{ scale: 0.94 }} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 max-w-md w-full space-y-4 shadow-2xl">
               <div className="flex items-center justify-between">
                 <h3 className="font-extrabold text-base">تعيين كلمة سر جديدة</h3>
-                <button onClick={() => setResetTarget(null)} className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 cursor-pointer">
-                  <X size={16} />
-                </button>
+                <button onClick={() => setResetTarget(null)} className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 cursor-pointer"><X size={16} /></button>
               </div>
-              <p className="text-xs text-slate-500">
-                المحل: <strong>{resetTarget.shop_name}</strong> • رقم الدخول: <strong dir="ltr">{resetTarget.phone}</strong>
-              </p>
+              <p className="text-xs text-slate-500">المحل: <strong>{resetTarget.shop_name}</strong> • رقم الدخول: <strong dir="ltr">{resetTarget.phone}</strong></p>
               <div>
-                <label className="text-xs font-bold text-slate-500 block mb-1.5">
-                  كلمة السر الجديدة (ستُنسخ تلقائياً لإرسالها له عبر واتساب):
-                </label>
-                <input
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                  dir="ltr"
-                  className="w-full p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-center text-lg font-extrabold tracking-widest"
-                />
+                <label className="text-xs font-bold text-slate-500 block mb-1.5">كلمة السر الجديدة (ستُنسخ تلقائياً):</label>
+                <input value={newPassword} onChange={(e) => setNewPassword(e.target.value)} dir="ltr" className="w-full p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-center text-lg font-extrabold tracking-widest" />
               </div>
               <div className="flex gap-2">
-                <button
-                  disabled={busyAction}
-                  onClick={confirmResetPassword}
-                  className="flex-1 py-3 rounded-2xl bg-indigo-600 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
-                >
+                <button disabled={busyAction} onClick={confirmResetPassword} className="flex-1 py-3 rounded-2xl bg-indigo-600 text-white text-xs font-bold cursor-pointer disabled:opacity-50">
                   {busyAction ? 'جاري التحديث...' : 'اعتماد ونسخ البيانات'}
                 </button>
-                <button
-                  onClick={() => setResetTarget(null)}
-                  className="px-4 py-3 rounded-2xl bg-slate-100 dark:bg-slate-800 text-xs font-bold cursor-pointer"
-                >
-                  إلغاء
-                </button>
+                <button onClick={() => setResetTarget(null)} className="px-4 py-3 rounded-2xl bg-slate-100 dark:bg-slate-800 text-xs font-bold cursor-pointer">إلغاء</button>
               </div>
             </motion.div>
           </motion.div>
@@ -553,39 +610,16 @@ export function AdminPanel({ onLogout }: { onLogout: () => void }) {
       {/* نافذة تأكيد حذف الحساب نهائياً */}
       <AnimatePresence>
         {deleteTarget && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4"
-          >
-            <motion.div
-              initial={{ scale: 0.94 }}
-              animate={{ scale: 1 }}
-              exit={{ scale: 0.94 }}
-              className="bg-white dark:bg-slate-900 border border-rose-500/40 rounded-3xl p-6 max-w-md w-full space-y-4 text-center shadow-2xl"
-            >
-              <div className="w-14 h-14 mx-auto rounded-full bg-rose-500/15 text-rose-500 flex items-center justify-center">
-                <Trash size={28} weight="duotone" />
-              </div>
+          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4">
+            <motion.div initial={{ scale: 0.94 }} animate={{ scale: 1 }} exit={{ scale: 0.94 }} className="bg-white dark:bg-slate-900 border border-rose-500/40 rounded-3xl p-6 max-w-md w-full space-y-4 text-center shadow-2xl">
+              <div className="w-14 h-14 mx-auto rounded-full bg-rose-500/15 text-rose-500 flex items-center justify-center"><Trash size={28} weight="duotone" /></div>
               <h3 className="font-extrabold text-base text-rose-600">تأكيد حذف الحساب نهائياً</h3>
-              <p className="text-xs text-slate-500">
-                سيتم حذف محل <strong>{deleteTarget.shop_name}</strong> ({deleteTarget.phone}) مع كامل نسخه السحابية ولا يمكن التراجع عن ذلك.
-              </p>
+              <p className="text-xs text-slate-500">سيتم حذف محل <strong>{deleteTarget.shop_name}</strong> ({deleteTarget.phone}) مع كامل نسخه السحابية ولا يمكن التراجع عن ذلك.</p>
               <div className="flex gap-2 pt-2">
-                <button
-                  disabled={busyAction}
-                  onClick={confirmDeleteShop}
-                  className="flex-1 py-3 rounded-2xl bg-rose-600 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
-                >
+                <button disabled={busyAction} onClick={confirmDeleteShop} className="flex-1 py-3 rounded-2xl bg-rose-600 text-white text-xs font-bold cursor-pointer disabled:opacity-50">
                   {busyAction ? 'جاري الحذف...' : 'نعم، احذف نهائياً'}
                 </button>
-                <button
-                  onClick={() => setDeleteTarget(null)}
-                  className="px-5 py-3 rounded-2xl bg-slate-100 dark:bg-slate-800 text-xs font-bold cursor-pointer"
-                >
-                  تراجع
-                </button>
+                <button onClick={() => setDeleteTarget(null)} className="px-5 py-3 rounded-2xl bg-slate-100 dark:bg-slate-800 text-xs font-bold cursor-pointer">تراجع</button>
               </div>
             </motion.div>
           </motion.div>
@@ -593,11 +627,7 @@ export function AdminPanel({ onLogout }: { onLogout: () => void }) {
       </AnimatePresence>
 
       {toast && (
-        <motion.div
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          className="fixed bottom-6 left-1/2 -translate-x-1/2 bg-indigo-600 text-white px-5 py-3 rounded-2xl text-xs font-bold shadow-xl"
-        >
+        <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="fixed bottom-6 left-1/2 -translate-x-1/2 bg-indigo-600 text-white px-5 py-3 rounded-2xl text-xs font-bold shadow-xl">
           {toast}
         </motion.div>
       )}
