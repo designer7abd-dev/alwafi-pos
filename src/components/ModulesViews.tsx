@@ -37,6 +37,7 @@ import { AnimatedNumber, RadarPulseIcon, ShamCashIcon, VipCrownIcon } from './Wa
 import { BarcodeScannerModal } from './BarcodeScannerModal';
 
 const formatSyp = (n: number) => `${Math.round(n).toLocaleString('en-US')} ل.س`;
+const formatQty = (q: number) => (Number.isInteger(q) ? String(q) : q.toFixed(3).replace(/\.?0+$/, ''));
 
 /* =========================================================
    1) شاشة نبض المحل
@@ -102,15 +103,17 @@ export function DashboardView({
             <div>
               <div className="text-xs text-white/85 flex items-center gap-1.5"><TrendUp size={16} weight="bold" /> صافي الربح المقبوض اليوم</div>
               <div className={`text-2xl font-extrabold mt-0.5 ${privacyMode ? 'privacy-glass' : 'privacy-clear'}`}>
-                <AnimatedNumber value={safeTotals.todayRealizedProfitUsd} prefix="$" decimals={2} />
+                <AnimatedNumber value={safeTotals.todayRealizedProfitUsd * rate} suffix="ل.س" />
               </div>
-              <div className={`text-xs text-emerald-200 ${privacyMode ? 'privacy-glass' : 'privacy-clear'}`}>
-                ≈ {formatSyp(safeTotals.todayRealizedProfitUsd * rate)}
+              <div className={`text-xs text-emerald-200 ${privacyMode ? 'privacy-glass' : 'privacy-clear'}`} dir="ltr">
+                ≈ ${safeTotals.todayRealizedProfitUsd.toFixed(2)}
               </div>
             </div>
             <div className="pt-2 border-t border-white/20 flex items-center justify-between text-[11px]">
               <span className="text-amber-200 flex items-center gap-1"><Hourglass size={13} weight="fill" /> ربح معلّق بالديون:</span>
-              <span className={`font-extrabold text-amber-200 ${privacyMode ? 'privacy-glass' : 'privacy-clear'}`}>${safeTotals.totalPendingProfitUsd.toFixed(2)}</span>
+              <span className={`font-extrabold text-amber-200 ${privacyMode ? 'privacy-glass' : 'privacy-clear'}`}>
+                {formatSyp(safeTotals.totalPendingProfitUsd * rate)}
+              </span>
             </div>
           </div>
         </div>
@@ -119,7 +122,7 @@ export function DashboardView({
       {!hasProducts && (
         <div className="bg-white dark:bg-slate-900 border-2 border-dashed border-emerald-500/40 rounded-3xl p-5 flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h3 className="font-extrabold text-sm">محلك جاهز ونضيف 100%!</h3>
+            <h3 className="font-extrabold text-sm">محلك جاهز ونضيف!</h3>
             <p className="text-xs text-slate-500 mt-0.5">بلّش بإضافة بضاعتك الحقيقية من المستودع، أو حمّل 4 أصناف تجريبية لتجرب التطبيق.</p>
           </div>
           <div className="flex gap-2">
@@ -187,7 +190,7 @@ export function DashboardView({
               {lowStockProducts.slice(0, 3).map((p) => (
                 <div key={p.id} className="p-3 rounded-2xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-between text-xs">
                   <span className="font-bold">نقص بضاعة: <strong className="text-amber-700 dark:text-amber-300">{p.name}</strong></span>
-                  <span className="px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-800 dark:text-amber-200 font-bold">باقي {p.stock} {p.unit}</span>
+                  <span className="px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-800 dark:text-amber-200 font-bold">باقي {formatQty(p.stock)} {p.unit}</span>
                 </div>
               ))}
               {expiringProducts.slice(0, 2).map((p) => (
@@ -269,7 +272,7 @@ export function DashboardView({
               {celebrate ? (
                 <motion.div initial={{ scale: 0.7 }} animate={{ scale: 1 }} className="py-6 space-y-3">
                   <div className="w-20 h-20 mx-auto rounded-full bg-amber-400/20 text-amber-500 flex items-center justify-center"><CheckCircle size={52} weight="fill" /></div>
-                  <h3 className="text-xl font-extrabold text-emerald-600">حسابك وافي ومطابق 100%!</h3>
+                  <h3 className="text-xl font-extrabold text-emerald-600">حسابك وافي ومطابق!</h3>
                   <p className="text-xs text-slate-500">صفر عجز، الدرج مطابق بالليرة. الله يبارك برزقك.</p>
                   <button onClick={() => setClosingModal(false)} className="mt-2 px-6 py-2.5 rounded-xl bg-emerald-600 text-white font-bold text-xs cursor-pointer">تم بحمد الله</button>
                 </motion.div>
@@ -296,7 +299,7 @@ export function DashboardView({
 }
 
 /* =========================================================
-   2) شاشة المستودع واللوازم والجرد السريع
+   2) شاشة المستودع واللوازم والجرد السريع (التسعير بالليرة الجديدة أولاً)
    ========================================================= */
 export function InventoryView({
   products,
@@ -325,8 +328,8 @@ export function InventoryView({
   const [barcode, setBarcode] = useState('');
   const [category, setCategory] = useState('مواد غذائية');
   const [unit, setUnit] = useState('قطعة');
-  const [costUsd, setCostUsd] = useState('');
-  const [priceUsd, setPriceUsd] = useState('');
+  const [costSyp, setCostSyp] = useState('');
+  const [priceSyp, setPriceSyp] = useState('');
   const [stock, setStock] = useState('');
   const [minStock, setMinStock] = useState('5');
   const [supplier, setSupplier] = useState('');
@@ -348,21 +351,22 @@ export function InventoryView({
     return products.filter((p) => p.name.toLowerCase().includes(q) || p.barcode.includes(q));
   }, [products, auditSearch]);
 
-  const parsedCost = Number(costUsd) || 0;
-  const parsedPrice = Number(priceUsd) || 0;
-  const unitProfitUsd = parsedPrice - parsedCost;
-  const marginPct = parsedCost > 0 ? Math.round((unitProfitUsd / parsedCost) * 100) : 0;
+  const safeRate = rate || 115;
+  const parsedCostSyp = Number(costSyp) || 0;
+  const parsedPriceSyp = Number(priceSyp) || 0;
+  const unitProfitSyp = parsedPriceSyp - parsedCostSyp;
+  const marginPct = parsedCostSyp > 0 ? Math.round((unitProfitSyp / parsedCostSyp) * 100) : 0;
 
   const handleSaveProduct = () => {
     if (!name.trim()) return onToast('اكتب اسم المادة أولاً');
-    if (parsedPrice <= 0) return onToast('أدخل سعر المبيع بالدولار');
+    if (parsedPriceSyp <= 0) return onToast('أدخل سعر المبيع بالليرة السورية الجديدة');
     onAddProduct({
       name: name.trim(),
       barcode: barcode.trim() || `${Math.floor(6210000 + Math.random() * 9000)}`,
       category: category.trim() || 'مواد غذائية',
       unit: unit.trim() || 'قطعة',
-      costUsd: parsedCost,
-      priceUsd: parsedPrice,
+      costUsd: Number((parsedCostSyp / safeRate).toFixed(4)),
+      priceUsd: Number((parsedPriceSyp / safeRate).toFixed(4)),
       stock: Number(stock) || 0,
       minStock: Number(minStock) || 5,
       supplier: supplier.trim() || 'مورد عام',
@@ -371,8 +375,8 @@ export function InventoryView({
     });
     setName('');
     setBarcode('');
-    setCostUsd('');
-    setPriceUsd('');
+    setCostSyp('');
+    setPriceSyp('');
     setStock('');
     setExpiryDate('');
     setQuickTap(false);
@@ -381,7 +385,7 @@ export function InventoryView({
   };
 
   const sendSupplierOrder = (sup: string, items: Product[]) => {
-    const list = items.map((i) => `• ${i.name} (الرصيد الحالي: ${i.stock} ${i.unit})`).join('\n');
+    const list = items.map((i) => `• ${i.name} (الرصيد الحالي: ${formatQty(i.stock)} ${i.unit})`).join('\n');
     const text = `مرحباً ${sup} 🌷\nنرجو تجهيز طلبية النواقص التالية:\n${list}\n\nشكراً لكم (مرسلة عبر نظام الوافي)`;
     window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank');
   };
@@ -410,12 +414,12 @@ export function InventoryView({
         {showAdd && (
           <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} className="overflow-hidden">
             <div className="bg-white dark:bg-slate-900 border-2 border-emerald-500/35 rounded-3xl p-5 space-y-4">
-              <h4 className="font-extrabold text-sm text-emerald-600">إضافة مادة جديدة للمستودع والكاشير</h4>
+              <h4 className="font-extrabold text-sm text-emerald-600">إضافة مادة جديدة للمستودع والكاشير (التسعير بالليرة الجديدة)</h4>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
                 <div>
                   <label className="text-[11px] font-bold text-slate-500 block mb-1">اسم المادة *</label>
-                  <input value={name} onChange={(e) => setName(e.target.value)} placeholder="مثلاً: متة خضراء 250غ" className="w-full p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-bold" />
+                  <input value={name} onChange={(e) => setName(e.target.value)} placeholder="مثلاً: شيش طاووق طازج" className="w-full p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-bold" />
                 </div>
 
                 <div>
@@ -430,23 +434,25 @@ export function InventoryView({
 
                 <div>
                   <label className="text-[11px] font-bold text-slate-500 block mb-1">القسم / التصنيف</label>
-                  <input value={category} onChange={(e) => setCategory(e.target.value)} placeholder="مواد غذائية، مشروبات، منظفات..." className="w-full p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs" />
+                  <input value={category} onChange={(e) => setCategory(e.target.value)} placeholder="مواد غذائية، فروج، مشروبات..." className="w-full p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs" />
                 </div>
 
                 <div>
-                  <label className="text-[11px] font-bold text-emerald-600 block mb-1">سعر التكلفة عليك (بالدولار $) *</label>
-                  <input type="number" step="0.05" value={costUsd} onChange={(e) => setCostUsd(e.target.value)} placeholder="مثلاً: 1.50" dir="ltr" className="w-full p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-bold text-left" />
+                  <label className="text-[11px] font-bold text-emerald-600 block mb-1">سعر التكلفة عليك (بالليرة الجديدة ل.س) *</label>
+                  <input type="number" value={costSyp} onChange={(e) => setCostSyp(e.target.value)} placeholder="مثلاً: 450" dir="ltr" className="w-full p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-bold text-left" />
                 </div>
                 <div>
-                  <label className="text-[11px] font-bold text-indigo-600 block mb-1">سعر المبيع للزبون (بالدولار $) *</label>
-                  <input type="number" step="0.05" value={priceUsd} onChange={(e) => setPriceUsd(e.target.value)} placeholder="مثلاً: 2.00" dir="ltr" className="w-full p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-bold text-left" />
+                  <label className="text-[11px] font-bold text-indigo-600 block mb-1">سعر المبيع للزبون (بالليرة الجديدة ل.س) *</label>
+                  <input type="number" value={priceSyp} onChange={(e) => setPriceSyp(e.target.value)} placeholder="مثلاً: 560" dir="ltr" className="w-full p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-bold text-left" />
                 </div>
                 <div>
                   <label className="text-[11px] font-bold text-slate-500 block mb-1">وحدة البيع</label>
                   <select value={unit} onChange={(e) => setUnit(e.target.value)} className="w-full p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-bold">
                     <option value="قطعة">قطعة</option>
+                    <option value="كيلو">كيلو (وزن / فرط)</option>
+                    <option value="غرام">غرام</option>
                     <option value="علبة">علبة</option>
-                    <option value="كيلو">كيلو</option>
+                    <option value="لتر">لتر</option>
                     <option value="ربطة">ربطة</option>
                     <option value="عبوة">عبوة</option>
                     <option value="طرد">طرد / كرتونة</option>
@@ -455,7 +461,7 @@ export function InventoryView({
 
                 <div>
                   <label className="text-[11px] font-bold text-slate-500 block mb-1">الكمية الموجودة حالياً بالمحل *</label>
-                  <input type="number" value={stock} onChange={(e) => setStock(e.target.value)} placeholder="مثلاً: 24" className="w-full p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-bold" />
+                  <input type="number" step="0.05" value={stock} onChange={(e) => setStock(e.target.value)} placeholder="مثلاً: 24" className="w-full p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-bold" />
                 </div>
                 <div>
                   <label className="text-[11px] font-bold text-amber-600 block mb-1">حد التنبيه (أخبرني عندما تصل الكمية إلى)</label>
@@ -477,11 +483,14 @@ export function InventoryView({
                 </label>
               </div>
 
-              {parsedPrice > 0 && (
+              {parsedPriceSyp > 0 && (
                 <div className="p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/25 flex flex-wrap items-center justify-between gap-2 text-xs font-bold">
-                  <span>سعر المبيع بالليرة الجديدة: <strong className="text-emerald-700 dark:text-emerald-300">{formatSyp(parsedPrice * rate)}</strong></span>
-                  <span className={unitProfitUsd >= 0 ? 'text-emerald-700 dark:text-emerald-300' : 'text-rose-500'}>
-                    ربحك بالـ {unit}: ${unitProfitUsd.toFixed(2)} ({formatSyp(unitProfitUsd * rate)}) {parsedCost > 0 ? `• هامش ${marginPct}%` : ''}
+                  <span>
+                    سعر المبيع: <strong className="text-emerald-700 dark:text-emerald-300">{formatSyp(parsedPriceSyp)}</strong>{' '}
+                    <span className="text-[11px] text-slate-400" dir="ltr">(≈ ${(parsedPriceSyp / safeRate).toFixed(2)})</span>
+                  </span>
+                  <span className={unitProfitSyp >= 0 ? 'text-emerald-700 dark:text-emerald-300' : 'text-rose-500'}>
+                    ربحك بالـ {unit}: {formatSyp(unitProfitSyp)} {parsedCostSyp > 0 ? `• هامش ${marginPct}%` : ''}
                   </span>
                 </div>
               )}
@@ -506,10 +515,13 @@ export function InventoryView({
                     {isLow && <span className="text-[10px] px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-500 font-bold">قرب يخلص</span>}
                   </div>
                   <div className="text-[11px] text-slate-400 mt-1">المورد: {p.supplier} • باركود: {p.barcode} {p.expiryDate ? `• انتهاء: ${p.expiryDate}` : ''}</div>
-                  <div className="text-xs font-bold text-emerald-600 mt-1">مبيع: {formatSyp(p.priceUsd * rate)} (${p.priceUsd}) • تكلفة: ${p.costUsd}</div>
+                  <div className="text-xs font-bold text-emerald-600 mt-1">
+                    مبيع: {formatSyp(p.priceUsd * safeRate)} • تكلفة: {formatSyp(p.costUsd * safeRate)}
+                    <span className="text-[10px] text-slate-400 font-normal mr-1.5" dir="ltr">(≈ ${p.priceUsd.toFixed(2)})</span>
+                  </div>
                 </div>
                 <div className="text-center bg-slate-50 dark:bg-slate-950 px-3.5 py-2 rounded-2xl border border-slate-200/70 dark:border-slate-800">
-                  <div className={`text-lg font-extrabold ${isLow ? 'text-rose-500' : ''}`}>{p.stock}</div>
+                  <div className={`text-lg font-extrabold ${isLow ? 'text-rose-500' : ''}`}>{formatQty(p.stock)}</div>
                   <div className="text-[10px] text-slate-400">{p.unit}</div>
                 </div>
               </div>
@@ -537,7 +549,7 @@ export function InventoryView({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   {items.map((i) => (
                     <div key={i.id} className="p-3 rounded-2xl bg-amber-500/10 flex justify-between text-xs font-bold">
-                      <span>{i.name}</span><span className="text-rose-600">باقي {i.stock} (الحد {i.minStock})</span>
+                      <span>{i.name}</span><span className="text-rose-600">باقي {formatQty(i.stock)} (الحد {i.minStock})</span>
                     </div>
                   ))}
                 </div>
@@ -567,18 +579,18 @@ export function InventoryView({
               {auditList.map((p) => {
                 const rawVal = auditInputs[p.id];
                 const actual = rawVal !== undefined && rawVal !== '' ? Number(rawVal) : p.stock;
-                const diff = Number((actual - p.stock).toFixed(2));
+                const diff = Number((actual - p.stock).toFixed(3));
                 return (
                   <div key={p.id} className="py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
                     <div>
                       <div className="font-bold">{p.name}</div>
-                      <div className="text-[11px] text-slate-400">بالنظام: {p.stock} {p.unit} • باركود: {p.barcode}</div>
+                      <div className="text-[11px] text-slate-400">بالنظام: {formatQty(p.stock)} {p.unit} • باركود: {p.barcode}</div>
                     </div>
                     <div className="flex items-center gap-2">
-                      <input type="number" placeholder={String(p.stock)} value={rawVal ?? ''} onChange={(e) => setAuditInputs({ ...auditInputs, [p.id]: e.target.value })} className="w-20 p-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-center font-extrabold" />
+                      <input type="number" step="0.05" placeholder={String(p.stock)} value={rawVal ?? ''} onChange={(e) => setAuditInputs({ ...auditInputs, [p.id]: e.target.value })} className="w-20 p-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-center font-extrabold" />
                       {diff !== 0 && (
                         <span className={`font-extrabold ${diff < 0 ? 'text-rose-500' : 'text-emerald-600'}`}>
-                          {diff > 0 ? `+${diff}` : diff} ({formatSyp(diff * p.costUsd * rate)})
+                          {diff > 0 ? `+${formatQty(diff)}` : formatQty(diff)} ({formatSyp(diff * p.costUsd * safeRate)})
                         </span>
                       )}
                       <button disabled={diff === 0} onClick={() => { onAdjustStock(p.id, actual, 'audit'); setAuditInputs((prev) => ({ ...prev, [p.id]: '' })); onToast(`تم اعتماد جرد ${p.name}`); }} className="px-3 py-2 rounded-xl bg-indigo-600 disabled:opacity-35 text-white font-bold cursor-pointer">اعتماد</button>
@@ -597,7 +609,7 @@ export function InventoryView({
                 <div key={a.id} className="text-xs flex justify-between py-1">
                   <span>{a.productName} • {a.timestamp}</span>
                   <span className={a.diff < 0 ? 'text-rose-500 font-bold' : 'text-emerald-600 font-bold'}>
-                    {a.diff > 0 ? `+${a.diff}` : a.diff} (${a.valueUsd})
+                    {a.diff > 0 ? `+${a.diff}` : a.diff} ({formatSyp(a.valueUsd * safeRate)})
                   </span>
                 </div>
               ))}

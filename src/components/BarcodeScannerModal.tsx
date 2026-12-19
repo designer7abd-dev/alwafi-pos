@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
+import { Capacitor } from '@capacitor/core';
+import { BarcodeScanner, BarcodeFormat } from '@capacitor-mlkit/barcode-scanning';
 import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
 import {
   Barcode,
@@ -47,6 +49,7 @@ export function BarcodeScannerModal({
   onScan: (code: string) => ScanFeedback | void;
   onClose: () => void;
 }) {
+  const isNative = Capacitor.isNativePlatform();
   const readerId = useRef(`wafi-qr-${Math.random().toString(36).slice(2, 8)}`).current;
   const trackRef = useRef<MediaStreamTrack | null>(null);
   const onScanRef = useRef(onScan);
@@ -65,10 +68,15 @@ export function BarcodeScannerModal({
   }, [onScan, onClose]);
 
   const toggleTorch = async () => {
-    const track = trackRef.current;
-    if (!track) return;
     const next = !torchOn;
     try {
+      if (isNative) {
+        await BarcodeScanner.toggleTorch();
+        setTorchOn(next);
+        return;
+      }
+      const track = trackRef.current;
+      if (!track) return;
       await track.applyConstraints({
         advanced: [{ torch: next } as MediaTrackConstraintSet],
       });
@@ -80,26 +88,8 @@ export function BarcodeScannerModal({
 
   useEffect(() => {
     let active = true;
-    let running = false;
-
-    const scanner = new Html5Qrcode(readerId, {
-      formatsToSupport: [
-        Html5QrcodeSupportedFormats.EAN_13,
-        Html5QrcodeSupportedFormats.EAN_8,
-        Html5QrcodeSupportedFormats.UPC_A,
-        Html5QrcodeSupportedFormats.UPC_E,
-        Html5QrcodeSupportedFormats.CODE_128,
-        Html5QrcodeSupportedFormats.CODE_39,
-        Html5QrcodeSupportedFormats.ITF,
-        Html5QrcodeSupportedFormats.QR_CODE,
-        Html5QrcodeSupportedFormats.DATA_MATRIX,
-      ],
-      experimentalFeatures: {
-        // تعطيل BarcodeDetector المعطّل في WebView الأندرويد واستخدام محرك ZXing الحقيقي المضمون
-        useBarCodeDetectorIfSupported: false,
-      },
-      verbose: false,
-    });
+    let webRunning = false;
+    let webScanner: Html5Qrcode | null = null;
 
     const triggerCode = (raw: string) => {
       const code = raw.trim();
@@ -117,13 +107,123 @@ export function BarcodeScannerModal({
       if (!continuous) {
         setTimeout(() => {
           if (active) onCloseRef.current();
-        }, 240);
+        }, 200);
       }
     };
 
-    const startScanner = async () => {
+    const startNativeScanner = async () => {
       try {
-        await scanner.start(
+        const perm = await BarcodeScanner.requestPermissions();
+        if (perm.camera !== 'granted' && perm.camera !== 'limited') {
+          if (active) {
+            setStarting(false);
+            setCamError('يرجى منح صلاحية الكاميرا للتطبيق من إعدادات الجوال.');
+          }
+          return;
+        }
+
+        // التأكد من جاهزية محرك ML Kit على الأندرويد (يشتغل أوفلاين بعد ذلك)
+        try {
+          const { available } = await BarcodeScanner.isGoogleBarcodeScannerModuleAvailable();
+          if (!available) {
+            await BarcodeScanner.installGoogleBarcodeScannerModule();
+          }
+        } catch {
+          // تجاهل في حال عدم توفر متجر غوغل — المتابعة بـ scan المباشر
+        }
+
+        if (!active) return;
+
+        if (!continuous) {
+          // مسح سريع فوري عبر واجهة Google ML Kit الأصلية
+          setStarting(false);
+          const { barcodes } = await BarcodeScanner.scan({
+            formats: [
+              BarcodeFormat.Ean13,
+              BarcodeFormat.Ean8,
+              BarcodeFormat.UpcA,
+              BarcodeFormat.UpcE,
+              BarcodeFormat.Code128,
+              BarcodeFormat.Code39,
+              BarcodeFormat.Itf,
+              BarcodeFormat.QrCode,
+              BarcodeFormat.DataMatrix,
+            ],
+          });
+
+          if (!active) return;
+          if (barcodes.length > 0 && barcodes[0].rawValue) {
+            triggerCode(barcodes[0].rawValue);
+          } else {
+            onCloseRef.current();
+          }
+          return;
+        }
+
+        // مسح متواصل (للكاشير)
+        document.body.classList.add('barcode-scanner-active');
+        try {
+          const { available: hasTorch } = await BarcodeScanner.isTorchAvailable();
+          if (active) setTorchSupported(hasTorch);
+        } catch {
+          // تجاهل
+        }
+
+        await BarcodeScanner.addListener('barcodesScanned', (event) => {
+          if (event.barcodes.length > 0 && event.barcodes[0].rawValue) {
+            triggerCode(event.barcodes[0].rawValue);
+          }
+        });
+
+        await BarcodeScanner.startScan({
+          formats: [
+            BarcodeFormat.Ean13,
+            BarcodeFormat.Ean8,
+            BarcodeFormat.UpcA,
+            BarcodeFormat.UpcE,
+            BarcodeFormat.Code128,
+            BarcodeFormat.Code39,
+            BarcodeFormat.Itf,
+            BarcodeFormat.QrCode,
+            BarcodeFormat.DataMatrix,
+          ],
+        });
+
+        if (active) setStarting(false);
+      } catch (err) {
+        if (active) {
+          setStarting(false);
+          const msg = err instanceof Error ? err.message : '';
+          if (msg.toLowerCase().includes('cancel')) {
+            onCloseRef.current();
+            return;
+          }
+          setCamError(`تعذر تشغيل ماسح ML Kit: ${msg || 'تأكد من صلاحية الكاميرا'}`);
+        }
+      }
+    };
+
+    const startWebScanner = async () => {
+      webScanner = new Html5Qrcode(readerId, {
+        formatsToSupport: [
+          Html5QrcodeSupportedFormats.EAN_13,
+          Html5QrcodeSupportedFormats.EAN_8,
+          Html5QrcodeSupportedFormats.UPC_A,
+          Html5QrcodeSupportedFormats.UPC_E,
+          Html5QrcodeSupportedFormats.CODE_128,
+          Html5QrcodeSupportedFormats.CODE_39,
+          Html5QrcodeSupportedFormats.ITF,
+          Html5QrcodeSupportedFormats.QR_CODE,
+          Html5QrcodeSupportedFormats.DATA_MATRIX,
+        ],
+        experimentalFeatures: {
+          useBarCodeDetectorIfSupported: false,
+        },
+        verbose: false,
+      });
+
+      try {
+        await webScanner.start(
           { facingMode: 'environment' },
           {
             fps: 15,
@@ -137,14 +237,13 @@ export function BarcodeScannerModal({
           () => {}
         );
 
-        running = true;
+        webRunning = true;
         if (!active) {
-          scanner.stop().then(() => scanner.clear()).catch(() => {});
+          webScanner.stop().then(() => webScanner?.clear()).catch(() => {});
           return;
         }
         setStarting(false);
 
-        // ربط الفلاش والتركيز المستمر على مسار الكاميرا الفعّال
         const videoEl = document.querySelector(`#${readerId} video`) as HTMLVideoElement | null;
         const stream = videoEl?.srcObject as MediaStream | null;
         const track = stream?.getVideoTracks?.()[0] || null;
@@ -169,37 +268,56 @@ export function BarcodeScannerModal({
         if (active) {
           setStarting(false);
           const msg = err instanceof Error ? err.message : '';
-          setCamError(`تعذر تشغيل الكاميرا — تأكد من منح صلاحية الكاميرا للتطبيق. ${msg}`);
+          setCamError(`تعذر تشغيل الكاميرا — تأكد من منح صلاحية الكاميرا. ${msg}`);
         }
       }
     };
 
-    startScanner();
+    if (isNative) {
+      startNativeScanner();
+    } else {
+      startWebScanner();
+    }
 
     return () => {
       active = false;
       trackRef.current = null;
-      if (running) {
-        scanner
+      if (isNative) {
+        document.body.classList.remove('barcode-scanner-active');
+        BarcodeScanner.removeAllListeners().catch(() => {});
+        if (continuous) {
+          BarcodeScanner.stopScan().catch(() => {});
+        }
+      } else if (webScanner && webRunning) {
+        webScanner
           .stop()
-          .then(() => scanner.clear())
+          .then(() => webScanner?.clear())
           .catch(() => {});
       }
     };
-  }, [readerId, continuous]);
+  }, [isNative, readerId, continuous]);
+
+  // عند استخدام المسح الفوري الأصلي بالأندرويد، واجهة الكاميرا الأصلية هي اللي بتظهر
+  if (isNative && !continuous && !camError) {
+    return null;
+  }
 
   return (
     <motion.div
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
-      className="fixed inset-0 z-[70] bg-slate-950/90 backdrop-blur-md flex items-center justify-center p-4"
+      className={`fixed inset-0 z-[70] flex items-center justify-center p-4 ${
+        isNative && continuous ? 'bg-transparent' : 'bg-slate-950/90 backdrop-blur-md'
+      }`}
     >
       <motion.div
         initial={{ scale: 0.94, y: 18 }}
         animate={{ scale: 1, y: 0 }}
         exit={{ scale: 0.94, y: 18 }}
-        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-5 max-w-md w-full space-y-4 shadow-2xl"
+        className={`border border-slate-200 dark:border-slate-800 rounded-3xl p-5 max-w-md w-full space-y-4 shadow-2xl ${
+          isNative && continuous ? 'bg-white/95 dark:bg-slate-900/95' : 'bg-white dark:bg-slate-900'
+        }`}
       >
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
@@ -209,7 +327,7 @@ export function BarcodeScannerModal({
             <div>
               <h3 className="font-extrabold text-sm">{title}</h3>
               <p className="text-[11px] text-slate-400">
-                {continuous ? 'مسح متواصل — وجّه الكاميرا على الباركود أو الـ QR' : 'يدعم الباركود العادي والـ QR — ثبّت الكاميرا لحظة'}
+                {continuous ? 'مسح صاروخي متواصل — وجّه الكاميرا على الباركود أو الـ QR' : 'يدعم الباركود العادي والـ QR'}
               </p>
             </div>
           </div>
@@ -238,13 +356,14 @@ export function BarcodeScannerModal({
           </div>
         </div>
 
-        <div className="relative overflow-hidden rounded-2xl bg-slate-950 h-64 flex items-center justify-center">
-          <div
-            id={readerId}
-            className="w-full h-full [&_video]:w-full [&_video]:h-full [&_video]:object-cover"
-          />
+        <div className="relative overflow-hidden rounded-2xl bg-slate-950/20 h-64 flex items-center justify-center">
+          {!isNative && (
+            <div
+              id={readerId}
+              className="w-full h-full [&_video]:w-full [&_video]:h-full [&_video]:object-cover"
+            />
+          )}
 
-          {/* إطار توجيهي بصري فقط بدون قص منطقة المسح */}
           {!starting && !camError && (
             <>
               <div className="pointer-events-none absolute inset-x-10 inset-y-8 border-2 border-emerald-400/70 rounded-2xl flex items-center justify-center">
@@ -259,12 +378,12 @@ export function BarcodeScannerModal({
           {starting && !camError && (
             <div className="absolute inset-0 flex flex-col items-center justify-center text-white text-xs gap-2 bg-slate-950/85">
               <Barcode size={34} weight="duotone" className="text-emerald-400 animate-pulse" />
-              <span>جاري تشغيل الكاميرا ومحرك القراءة...</span>
+              <span>جاري تشغيل محرك Google ML Kit...</span>
             </div>
           )}
 
           {camError && (
-            <div className="p-5 text-center space-y-2 text-rose-300 text-xs leading-relaxed">
+            <div className="p-5 text-center space-y-2 text-rose-300 text-xs leading-relaxed bg-slate-950/90 rounded-2xl">
               <WarningCircle size={36} weight="duotone" className="mx-auto text-rose-400" />
               <p className="font-bold">{camError}</p>
             </div>
